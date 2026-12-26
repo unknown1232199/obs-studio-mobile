@@ -14,7 +14,8 @@ env:
   OBS_UPSTREAM_COMMIT: a8e9ee6e67baddf99142eb5bf42468dcea4f4014
   QT_VERSION: 6.12.0
   GRADLE_VERSION: 9.5.1
-  NDK_VERSION: 30.0.16248370
+  NDK_VERSION: r30
+  ANDROID_NDK_REVISION: 30.0.16248370
   COMPILE_SDK_VERSION: "36"
   BUILD_TOOLS_VERSION: 36.0.0
 
@@ -75,7 +76,7 @@ jobs:
             "platform-tools" \
             "platforms;android-$COMPILE_SDK_VERSION" \
             "build-tools;$BUILD_TOOLS_VERSION" \
-            "ndk;$NDK_VERSION"
+            "ndk;$ANDROID_NDK_REVISION"
           NDK="$SDK/ndk/$NDK_VERSION"
           test -f "$NDK/source.properties"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
