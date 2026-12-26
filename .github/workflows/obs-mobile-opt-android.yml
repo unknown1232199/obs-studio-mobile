@@ -1,0 +1,176 @@
+name: OBS Mobile OPT Android APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obs-mobile-opt-android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OBS_UPSTREAM_COMMIT: a8e9ee6e67baddf99142eb5bf42468dcea4f4014
+  QT_VERSION: 6.12.0
+  GRADLE_VERSION: 9.5.1
+  NDK_VERSION: 30.0.16248370
+  COMPILE_SDK_VERSION: "36"
+  BUILD_TOOLS_VERSION: 36.0.0
+
+jobs:
+  build:
+    name: Build OBS Mobile OPT (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+
+    steps:
+      - name: Checkout project configuration
+        uses: actions/checkout@v6
+
+      - name: Checkout pinned Android OBS port
+        uses: actions/checkout@v6
+        with:
+          repository: Keee7/OBS-for-Android
+          ref: ${{ env.OBS_UPSTREAM_COMMIT }}
+          path: upstream
+          fetch-depth: 1
+
+      - name: Record upstream source
+        run: |
+          set -euo pipefail
+          ACTUAL="$(git -C upstream rev-parse HEAD)"
+          test "$ACTUAL" = "$OBS_UPSTREAM_COMMIT"
+          echo "OBS Android upstream: $ACTUAL" >> "$GITHUB_STEP_SUMMARY"
+          echo "OBS Android upstream: $ACTUAL"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Install host build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            7zip ninja-build meson build-essential curl unzip zip ca-certificates \
+            patch pkg-config dpkg-dev autoconf automake libtool swig ccache \
+            libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev
+
+      - name: Install Android SDK and NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null
+          "$SDKMANAGER" --sdk_root="$SDK" --install \
+            "platform-tools" \
+            "platforms;android-$COMPILE_SDK_VERSION" \
+            "build-tools;$BUILD_TOOLS_VERSION" \
+            "ndk;$NDK_VERSION"
+          NDK="$SDK/ndk/$NDK_VERSION"
+          test -f "$NDK/source.properties"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+          echo "PLATFORM=android-$COMPILE_SDK_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS=$BUILD_TOOLS_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install CMake and Qt toolchains
+        run: |
+          set -euo pipefail
+          python3 -m venv "$HOME/.venv"
+          "$HOME/.venv/bin/pip" install --quiet "cmake==3.31.6" aqtinstall
+          echo "$HOME/.venv/bin" >> "$GITHUB_PATH"
+          QT_ROOT="$HOME/Qt"
+          if [ ! -x "$QT_ROOT/$QT_VERSION/gcc_64/bin/androiddeployqt" ] || [ ! -d "$QT_ROOT/$QT_VERSION/android_arm64_v8a" ]; then
+            "$HOME/.venv/bin/aqt" install-qt all_os android "$QT_VERSION" android_arm64_v8a -O "$QT_ROOT"
+            "$HOME/.venv/bin/aqt" install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O "$QT_ROOT"
+          fi
+          mkdir -p "$QT_ROOT/$QT_VERSION"
+          curl -fL --retry 3 --retry-delay 5 \
+            "https://codeload.github.com/qt/qtbase/tar.gz/refs/tags/v$QT_VERSION" \
+            -o "$QT_ROOT/$QT_VERSION/qtbase-v$QT_VERSION.tar.gz"
+          echo "QT_ROOT=$QT_ROOT" >> "$GITHUB_ENV"
+          echo "QT_DIR=$QT_ROOT/$QT_VERSION" >> "$GITHUB_ENV"
+          echo "QT_HOST_PATH=$QT_ROOT/$QT_VERSION/gcc_64" >> "$GITHUB_ENV"
+          echo "JDK_VERSION=21" >> "$GITHUB_ENV"
+          echo "GRADLE_VERSION=$GRADLE_VERSION" >> "$GITHUB_ENV"
+          echo "DL_ROOT=$GITHUB_WORKSPACE/../obs-mobile-opt-downloads" >> "$GITHUB_ENV"
+          echo "JOBS=2" >> "$GITHUB_ENV"
+
+      - name: Cache native Android dependencies
+        uses: actions/cache@v5
+        with:
+          path: upstream/deps-android/prebuilt
+          key: obs-mobile-opt-deps-v1-${{ runner.os }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('upstream/deps-android/*.sh') }}
+
+      - name: Cache Qt toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/Qt
+          key: obs-mobile-opt-qt-v1-${{ runner.os }}-qt${{ env.QT_VERSION }}
+
+      - name: Apply OBS Mobile OPT branding
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare-obs-mobile-opt.py --source upstream
+
+      - name: Build and sign APK
+        env:
+          OBS_SOURCE_ROOT: ${{ github.workspace }}/upstream
+          SIGN_KEYSTORE: ${{ github.workspace }}/upstream/scripts/signing/debug.keystore
+          SIGN_KEY_ALIAS: androiddebugkey
+          SIGN_STORE_PASS: android
+          SIGN_KEY_PASS: android
+        run: |
+          set -euo pipefail
+          bash upstream/scripts/ci-build-android.sh
+          APK="$(cat upstream/build-fe-arm64-v8a-ci/.final-apk-path)"
+          test -f "$APK"
+          mkdir -p dist
+          cp "$APK" dist/OBS-Mobile-OPT-arm64-v8a.apk
+
+      - name: Verify APK identity and signature
+        run: |
+          set -euo pipefail
+          AAPT="$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/aapt"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+          "$AAPT" dump badging dist/OBS-Mobile-OPT-arm64-v8a.apk | grep -F "package: name='com.unknown1232199.obsmobileopt'"
+          "$AAPT" dump badging dist/OBS-Mobile-OPT-arm64-v8a.apk | grep -F "application-label:'OBS Mobile OPT'"
+          "$APKSIGNER" verify --verbose dist/OBS-Mobile-OPT-arm64-v8a.apk
+          sha256sum dist/OBS-Mobile-OPT-arm64-v8a.apk | tee dist/SHA256SUMS.txt
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: OBS-Mobile-OPT-arm64-v8a
+          path: |
+            dist/OBS-Mobile-OPT-arm64-v8a.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload build diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: OBS-Mobile-OPT-build-logs
+          path: |
+            upstream/build-logs/**
+            upstream/build-fe-*/CMakeFiles/CMakeConfigureLog.yaml
+            upstream/build-fe-*/CMakeCache.txt
+            upstream/build-fe-*/.final-apk-path
+          if-no-files-found: warn
+          retention-days: 7
