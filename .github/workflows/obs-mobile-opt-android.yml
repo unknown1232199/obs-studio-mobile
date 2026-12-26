@@ -1,6 +1,12 @@
 name: OBS Mobile OPT Android APK
 
 on:
+  push:
+    branches: [android/port]
+    paths:
+      - ".github/workflows/obs-mobile-opt-android.yml"
+      - "scripts/prepare-obs-mobile-opt.py"
+      - "patches/android/**"
   workflow_dispatch:
 
 permissions:
@@ -87,6 +93,12 @@ jobs:
           echo "PLATFORM=android-$COMPILE_SDK_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_TOOLS=$BUILD_TOOLS_VERSION" >> "$GITHUB_ENV"
 
+      - name: Cache Qt toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/Qt
+          key: obs-mobile-opt-qt-v1-${{ runner.os }}-qt${{ env.QT_VERSION }}
+
       - name: Install CMake and Qt toolchains
         run: |
           set -euo pipefail
@@ -115,12 +127,6 @@ jobs:
         with:
           path: upstream/deps-android/prebuilt
           key: obs-mobile-opt-deps-v1-${{ runner.os }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('upstream/deps-android/*.sh') }}
-
-      - name: Cache Qt toolchain
-        uses: actions/cache@v5
-        with:
-          path: ~/Qt
-          key: obs-mobile-opt-qt-v1-${{ runner.os }}-qt${{ env.QT_VERSION }}
 
       - name: Apply OBS Mobile OPT branding
         run: |
