@@ -1,0 +1,75 @@
+name: Android Toolchain
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - android/port
+    paths:
+      - "android/**"
+      - ".github/workflows/android-toolchain.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android-toolchain.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-toolchain-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64-toolchain-smoke:
+    name: Android NDK ARM64 toolchain smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install pinned NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;27.2.12479018" "cmake;3.31.6"
+          echo "$ANDROID_HOME/cmake/3.31.6/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Configure ARM64 smoke library
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S android/toolchain-smoke -B build/android-arm64 \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build ARM64 smoke library
+        run: cmake --build build/android-arm64 --parallel 2
+
+      - name: Verify ELF architecture and exported symbol
+        shell: bash
+        run: |
+          set -euo pipefail
+          library="build/android-arm64/libobs_mobile_opt_android_smoke.so"
+          test -f "$library"
+          readelf -h "$library" | tee build/android-arm64/elf-header.txt
+          readelf -Ws "$library" | grep "obs_mobile_opt_android_smoke_version"
+          readelf -h "$library" | grep -q "AArch64"
+
+      - name: Upload toolchain smoke artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: obs-mobile-opt-android-arm64-toolchain-smoke
+          path: |
+            build/android-arm64/libobs_mobile_opt_android_smoke.so
+            build/android-arm64/elf-header.txt
+          if-no-files-found: error
+          retention-days: 14
